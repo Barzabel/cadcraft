@@ -942,7 +942,13 @@ fn write_annotation_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
 fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
-    let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
+    // Raw entities are placed later. Reserve their places in the group's original order.
+    // finish removes any that cannot be written to the target version.
+    let mut written = std::collections::HashSet::new();
+    if !plan.cx.group_handles.is_empty() {
+        written.extend(w.t.iter().filter(|t| t.code == 5).map(Tag::str));
+        written.extend(crate::dxf_raw::unknown_handles(plan.d));
+    }
     let groups: Vec<(&Group, String)> =
         plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
@@ -1465,22 +1471,19 @@ pub(super) fn tags_kept_for(
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
     // The handles are allocated here, before the entities are written, so common_x can give
-    // each member its back-pointer; write_objects reuses them. Entities kept as raw records
-    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
-    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
-    // the reactors earlier groups added.
-    let present: std::collections::HashSet<Handle> =
-        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
+    // each member its back-pointer. dxf_raw::finish adds the same reactors to raw records.
+    // Deduplicate within each group without scanning the reactors of earlier groups.
+    let present: std::collections::HashSet<Handle> = if d.groups.is_empty() { Default::default() } else { every.iter().map(|e| e.handle).collect() };
     cx.group_handles = d
         .groups
         .iter()
         .filter(|g| !g.name.is_empty())
         .map(|g| {
             let gh = w.h();
-            let mut seen = std::collections::HashSet::new();
             for m in g.members.iter().filter(|m| present.contains(m)) {
-                if seen.insert(*m) {
-                    w.reactors.entry(*m).or_default().push(gh.clone());
+                let reactors = w.reactors.entry(*m).or_default();
+                if reactors.last() != Some(&gh) {
+                    reactors.push(gh.clone());
                 }
             }
             gh
