@@ -2093,8 +2093,8 @@ fn entity_extra<'a>(f: &'a Foreign, xd: &XdataOf, h: Handle) -> Option<Cow<'a, F
 }
 
 /// Every Unknown entity's handle (upper case).
-pub(crate) fn unknown_handles(d: &Drawing) -> impl Iterator<Item = String> {
-    all_entities(d).filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle.hex())
+pub(crate) fn unknown_handles(d: &Drawing) -> HashSet<String> {
+    all_entities(d).filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle.hex()).collect()
 }
 
 /// Plain RENDERSETTINGS stores its base class version one higher in 2013+ files.
@@ -2152,7 +2152,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
     let layout_src = renames.layout;
     let f = d.foreign.as_ref();
-    let unknown: HashSet<_> = unknown_handles(d).collect();
+    let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
         return HashSet::new();

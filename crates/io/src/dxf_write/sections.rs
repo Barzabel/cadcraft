@@ -944,11 +944,13 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     let group_owner = plan.group_dict.clone();
     // Raw entities are placed later. Reserve their places in the group's original order.
     // finish removes any that cannot be written to the target version.
-    let mut written = std::collections::HashSet::new();
-    if !plan.cx.group_handles.is_empty() {
-        written.extend(w.t.iter().filter(|t| t.code == 5).map(Tag::str));
-        written.extend(crate::dxf_raw::unknown_handles(plan.d));
-    }
+    let written = if plan.cx.group_handles.is_empty() {
+        HashSet::new()
+    } else {
+        let mut handles = crate::dxf_raw::unknown_handles(plan.d);
+        handles.extend(w.t.iter().filter(|t| t.code == 5).map(Tag::str));
+        handles
+    };
     let groups: Vec<(&Group, String)> =
         plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
