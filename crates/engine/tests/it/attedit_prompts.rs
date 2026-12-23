@@ -44,9 +44,11 @@ fn dash_attedit_previews_page_large_drawings_even_with_an_oversized_limit() {
     }
     let first = s.execute("-attedit", &json!({"find": "part"})).unwrap();
     assert_eq!(first["total"], 502);
+    assert_eq!(first["returned"], 200);
+    assert_eq!(first["matches"].as_array().unwrap().len(), 200);
     let large = s.execute("-attedit", &json!({"find": "part", "limit": 10000})).unwrap();
     let n = large["matches"].as_array().unwrap().len();
-    assert!(first["matches"].as_array().unwrap().len() < n && n < 502);
+    assert_eq!(n, 500);
     assert_eq!(large["returned"], n);
     let rest = s.execute("-attedit", &json!({"find": "part", "offset": n})).unwrap();
     assert_eq!(rest["total"], first["total"]);
@@ -114,6 +116,9 @@ fn dash_attedit_without_replace_lists_the_matches_and_changes_nothing() {
     let page = s.execute("-attedit", &json!({"find": "AB-", "offset": 1, "limit": 1})).unwrap();
     assert_eq!(page["total"], r["total"]);
     assert_eq!(page["matches"], json!([m[1]]));
+    let subset = s.execute("-attedit", &json!({"find": "AB-", "handles": [b.hex(), b.hex()]})).unwrap();
+    assert_eq!(subset["total"], 1);
+    assert_eq!(subset["matches"][0]["handle"], b.hex());
     let count = s.execute("-attedit", &json!({"find": "AB-", "limit": 0})).unwrap();
     assert_eq!(count["total"], r["total"]);
     assert_eq!(count["matches"], json!([]));

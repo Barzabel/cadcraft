@@ -3,7 +3,7 @@
 //! time or by replacing a string in all of them. Attribute tags match in any case, as in AutoCAD.
 
 use cadcraft_doc::color::Color;
-use cadcraft_doc::{Attrib, AttribProps, Common, Drawing, EntityKind, HAlign, Handle, Text, VAlign};
+use cadcraft_doc::{Attrib, AttribProps, Common, Drawing, Entity, EntityKind, HAlign, Handle, Text, VAlign};
 use cadcraft_geom::Vec3;
 use serde_json::{Map, Value, json};
 
@@ -316,11 +316,10 @@ impl LeftOut {
     }
 }
 
-/// The attributes of block references `hs` that match `specs`, as (block reference, attribute
-/// index), and how many references with a matching attribute were left out. A reference given more
-/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
-/// shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
+/// Matching (block reference, attribute index) pairs and the count of references left out.
+/// Use the listed references once each, or the entire current space when `hs` is None.
+/// Invisible attributes count only with `invisible` or while ATTMODE shows them.
+fn matching(s: &Session, hs: Option<&[Handle]>, specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let mut out = Vec::new();
     let left = visit_matching(s, hs, specs, invisible, |h, k, _, _| out.push((h, k)))?;
     Ok((out, left))
@@ -329,7 +328,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
 /// Edits need the complete list of positions. A preview only needs to copy the requested page.
 fn visit_matching(
     s: &Session,
-    hs: &[Handle],
+    hs: Option<&[Handle]>,
     specs: &Specs,
     invisible: bool,
     mut visit: impl FnMut(Handle, usize, &str, &Attrib),
@@ -337,19 +336,29 @@ fn visit_matching(
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
     let mut left = LeftOut::default();
-    let mut seen = std::collections::HashSet::new();
-    for h in hs.iter().filter(|h| seen.insert(**h)) {
-        let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
+    let mut inspect = |e: &Entity| {
+        let EntityKind::Insert(ins) = &e.kind else { return };
         if !spec_matches(&specs.block, &ins.block) {
-            continue;
+            return;
         }
         let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
             !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
         });
-        match barred(d, *h) {
+        match barred(d, e.handle) {
             Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
             Some(Barred::Locked) => left.locked += usize::from(found.count() > 0),
-            None => found.for_each(|(k, a)| visit(*h, k, &ins.block, a)),
+            None => found.for_each(|(k, a)| visit(e.handle, k, &ins.block, a)),
+        }
+    };
+    if let Some(hs) = hs {
+        let mut seen = std::collections::HashSet::new();
+        for entity in hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| d.entity(*h)) {
+            inspect(entity);
+        }
+    } else if let Some(space) = d.space(&s.space()) {
+        // The space already visits each object once. Don't copy all handles for a single page.
+        for entity in space.iter() {
+            inspect(entity);
         }
     }
     Ok(left)
@@ -366,12 +375,6 @@ fn editable(s: &Session, h: Handle) -> Result<()> {
         (Some(_), None) => return Ok(()),
     };
     Err(EngineError::Other(why.into()))
-}
-
-/// Every object in the current space.
-fn all_in_space(s: &Session) -> Result<Vec<Handle>> {
-    let d = s.doc()?;
-    Ok(d.space(&s.space()).map(|st| st.iter().map(|e| e.handle).collect()).unwrap_or_default())
 }
 
 /// Change attribute `k` of block reference `h`; returns whether its value changed.
@@ -551,13 +554,13 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let with = str_param(p, "replace");
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
-    let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
+    let hs = if p.get("handles").is_some() || p.get("handle").is_some() { Some(targets(s, p)?) } else { None };
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
     if let Some(with) = with {
         if given("limit").is_some() || given("offset").is_some() {
             return Err(bad("-attedit", "`limit` and `offset` apply only to previews. Omit `replace` to preview."));
         }
-        let (items, left) = matching(s, &hs, &specs, true)?;
+        let (items, left) = matching(s, hs.as_deref(), &specs, true)?;
         return Ok(json!({ "changed": replace_all(s, &items, find, with)?, "locked": left.locked, "outside": left.outside }));
     }
 
@@ -571,7 +574,7 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let limit = count("limit", 200)?.min(500);
     let mut total = 0usize;
     let mut matches = Vec::new();
-    let left = visit_matching(s, &hs, &specs, true, |h, _, block, a| {
+    let left = visit_matching(s, hs.as_deref(), &specs, true, |h, _, block, a| {
         if a.text.value.contains(find) {
             if total >= offset && matches.len() < limit {
                 matches.push(json!({ "handle": h.hex(), "block": block, "tag": a.tag, "value": a.text.value }));
@@ -721,7 +724,7 @@ impl DashAtteditM {
         }
     }
     /// The attributes are chosen: start editing them.
-    fn chosen(&mut self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
+    fn chosen(&mut self, s: &mut Session, hs: Option<&[Handle]>) -> Result<Step> {
         let (items, left) = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
         self.items = items;
         s.set_selection(Vec::new());
@@ -850,8 +853,7 @@ impl Interactive for DashAtteditM {
                     _ => {
                         self.specs.value = t;
                         if !self.one_at_a_time && !self.visible_only {
-                            let hs = all_in_space(s)?;
-                            return self.chosen(s, &hs);
+                            return self.chosen(s, None);
                         }
                         self.stage = Stage::Select;
                     }
@@ -860,8 +862,8 @@ impl Interactive for DashAtteditM {
             Stage::Select => {
                 return match self.sel.feed(s, &i)? {
                     SelOutcome::More => Ok(Step::Continue),
-                    SelOutcome::Empty => self.chosen(s, &[]),
-                    SelOutcome::Done(hs) => self.chosen(s, &hs),
+                    SelOutcome::Empty => self.chosen(s, Some(&[])),
+                    SelOutcome::Done(hs) => self.chosen(s, Some(&hs)),
                 };
             }
             Stage::Option => match &i {
