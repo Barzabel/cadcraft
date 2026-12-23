@@ -350,7 +350,10 @@ pub fn dimension_pictures(d: &crate::Drawing) -> impl Iterator<Item = (String, b
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
         note(e, false);
     }
-    for e in d.blocks.values().flat_map(|b| b.entities.iter()) {
+    // The writer has already stripped xref contents. A loss report runs on the host
+    // drawing before that step, so ignore uses that exist only in the loaded xrefs.
+    let local = d.blocks.values().filter(|b| b.xref_path.is_none() && !xref_dependent(&b.name));
+    for e in local.flat_map(|b| b.entities.iter()) {
         note(e, true);
     }
     d.blocks.keys().map(|n| n.to_ascii_uppercase()).filter_map(move |name| {

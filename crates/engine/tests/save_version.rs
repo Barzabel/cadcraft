@@ -217,11 +217,17 @@ fn a_lock_in_an_unused_dimension_picture_is_not_a_version_loss() {
         }
     });
     d.blocks.insert("*D1".into(), b);
+    // A reference in a loaded xref disappears with that xref's contents on save.
+    let mut xref = cadcraft_doc::Block::new("Linked");
+    xref.xref_path = Some("Linked.dxf".into());
+    let insert = cadcraft_doc::EntityKind::Insert(cadcraft_doc::Insert { block: "*D1".into(), ..Default::default() });
+    xref.entities.push(cadcraft_doc::Entity::new(d.new_handle(), insert.clone()));
+    d.blocks.insert(xref.name.clone(), std::sync::Arc::new(xref));
     let path = dir.path_str("old.dxf");
     let r = s.execute("saveas", &json!({"path": path, "version": 2000})).unwrap();
     assert!(r["notSaved"].get("attribute lock position").is_none(), "{r}");
-    // A reference makes the same block an ordinary saved definition.
-    s.add_entity(cadcraft_doc::EntityKind::Insert(cadcraft_doc::Insert { block: "*D1".into(), ..Default::default() })).unwrap();
+    // A reference in the host makes the same block an ordinary saved definition.
+    s.add_entity(insert).unwrap();
     let r = s.execute("saveas", &json!({"path": path, "version": 2000})).unwrap();
     assert_eq!(r["notSaved"]["attribute lock position"], 1, "{r}");
 }
