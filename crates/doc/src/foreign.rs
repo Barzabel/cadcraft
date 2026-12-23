@@ -323,6 +323,42 @@ pub fn acis_dropped(d: &crate::Drawing, modern: bool) -> BTreeMap<String, usize>
     out
 }
 
+/// Blocks the DXF writer treats as dimension pictures rather than ordinary blocks.
+/// Each upper-case name is paired with whether a model or layout dimension reuses it.
+/// Unused pictures disappear regardless of version, so a down-save loses no flags from them.
+pub fn dimension_pictures(d: &crate::Drawing) -> impl Iterator<Item = (String, bool)> {
+    use crate::EntityKind;
+
+    let mut used = std::collections::HashSet::new();
+    let mut named = std::collections::HashSet::new();
+    // A dimension inside a block needs its picture written as an ordinary block. The same
+    // goes for a dimension kept as a raw entity and for inserts and multileader contents.
+    let mut note = |e: &crate::Entity, nested: bool| {
+        let name = match &e.kind {
+            EntityKind::Insert(i) => Some(i.block.as_str()),
+            EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.as_str()),
+            EntityKind::Dimension(dm) if nested => dm.block.as_deref(),
+            EntityKind::Dimension(dm) => {
+                named.extend(dm.block.as_deref().map(str::to_ascii_uppercase));
+                None
+            }
+            EntityKind::Unknown(u) => u.dimension_block(),
+            _ => None,
+        };
+        used.extend(name.map(str::to_ascii_uppercase));
+    };
+    for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
+        note(e, false);
+    }
+    for e in d.blocks.values().flat_map(|b| b.entities.iter()) {
+        note(e, true);
+    }
+    d.blocks.keys().map(|n| n.to_ascii_uppercase()).filter_map(move |name| {
+        let reused = named.contains(&name);
+        ((reused || name.starts_with("*D")) && !used.contains(&name)).then_some((name, reused))
+    })
+}
+
 /// The entities a DXF file holds: model space, layouts and block definitions. The writer saves
 /// xrefs as references: their blocks (and `xref|` ones) hold nothing in the file.
 fn saved_entities(d: &crate::Drawing) -> impl Iterator<Item = &std::sync::Arc<crate::Entity>> {

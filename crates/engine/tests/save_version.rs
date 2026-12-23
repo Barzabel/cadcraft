@@ -6,6 +6,10 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{IoHooks, SaveAs, base64_decode, base64_encode, set_io, set_write_as};
 use serde_json::json;
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+use temp_dir::TempDir;
+
 /// The plain writer (no options).
 fn plain(_: &Drawing, _: &str) -> Result<Vec<u8>, String> {
     Ok(b"plain".to_vec())
@@ -131,9 +135,7 @@ fn export_takes_the_version_and_binary_options() {
 #[test]
 fn down_version_save_reports_the_attribute_lock_position_it_drops() {
     install();
-    let dir = std::env::temp_dir().join(format!("cadcraft-save-lockpos-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+    let dir = TempDir::new("save-lockpos");
     let mut s = Session::new();
     s.execute("attdef", &json!({"tag": "PN", "default": "AB-1", "at": [0, 0], "height": 1})).unwrap();
     s.execute("selectall", &json!({})).unwrap();
@@ -149,12 +151,11 @@ fn down_version_save_reports_the_attribute_lock_position_it_drops() {
         })
         .unwrap();
 
-    let r = s.execute("saveas", &json!({"path": path("old.dxf"), "version": 2000})).unwrap();
+    let r = s.execute("saveas", &json!({"path": dir.path_str("old.dxf"), "version": 2000})).unwrap();
     assert_eq!(r["notSaved"]["attribute lock position"], 1, "{r}");
     assert!(s.log.iter().any(|l| l.contains("lock-position flag")), "{:?}", s.log);
-    let r = s.execute("saveas", &json!({"path": path("new.dxf"), "version": 2018})).unwrap();
+    let r = s.execute("saveas", &json!({"path": dir.path_str("new.dxf"), "version": 2018})).unwrap();
     assert!(r.get("notSaved").is_none(), "{r}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #4584 review: the count skips xref contents (their flags stay in the referenced file), and
@@ -162,9 +163,7 @@ fn down_version_save_reports_the_attribute_lock_position_it_drops() {
 #[test]
 fn lock_position_count_skips_xrefs_and_the_dialog_does_not_ask() {
     install();
-    let dir = std::env::temp_dir().join(format!("cadcraft-save-lockpos-xref-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+    let dir = TempDir::new("save-lockpos-xref");
     let mut s = Session::new();
     s.execute("attdef", &json!({"tag": "PN", "default": "AB-1", "at": [0, 0], "height": 1})).unwrap();
     s.execute("selectall", &json!({})).unwrap();
@@ -192,10 +191,37 @@ fn lock_position_count_skips_xrefs_and_the_dialog_does_not_ask() {
         // The block is an xref: its definition stays in the referenced file.
         b.xref_path = Some("B.dxf".into());
     }
-    let r = s.execute("saveas", &json!({"path": path("host.dxf"), "version": 2000})).unwrap();
+    let r = s.execute("saveas", &json!({"path": dir.path_str("host.dxf"), "version": 2000})).unwrap();
     assert_eq!(r["notSaved"]["attribute lock position"], 1, "only the host's reference counts: {r}");
     // The interactive question does not ask about the lock flag.
-    let loss = cadcraft_engine::cmd::file::loss_on_save(&s, &path("host.dxf"));
+    let loss = cadcraft_engine::cmd::file::loss_on_save(&s, &dir.path_str("host.dxf"));
     assert!(!loss.contains_key("attribute lock position"), "{loss:?}");
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lock_in_an_unused_dimension_picture_is_not_a_version_loss() {
+    install();
+    let dir = TempDir::new("save-lockpos-picture");
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "PN", "at": [0, 0], "height": 1})).unwrap();
+    s.execute("selectall", &json!({})).unwrap();
+    s.execute("block", &json!({"name": "Picture", "base": [0, 0], "keep": "delete"})).unwrap();
+    let d = s.doc_mut().unwrap();
+    let mut b = d.blocks.remove("Picture").unwrap();
+    let picture = std::sync::Arc::make_mut(&mut b);
+    picture.name = "*D1".into();
+    let h = picture.entities.iter().next().unwrap().handle;
+    picture.entities.modify(h, |e| {
+        if let cadcraft_doc::EntityKind::AttDef(a) = &mut e.kind {
+            a.modes.lock_position = true;
+        }
+    });
+    d.blocks.insert("*D1".into(), b);
+    let path = dir.path_str("old.dxf");
+    let r = s.execute("saveas", &json!({"path": path, "version": 2000})).unwrap();
+    assert!(r["notSaved"].get("attribute lock position").is_none(), "{r}");
+    // A reference makes the same block an ordinary saved definition.
+    s.add_entity(cadcraft_doc::EntityKind::Insert(cadcraft_doc::Insert { block: "*D1".into(), ..Default::default() })).unwrap();
+    let r = s.execute("saveas", &json!({"path": path, "version": 2000})).unwrap();
+    assert_eq!(r["notSaved"]["attribute lock position"], 1, "{r}");
 }

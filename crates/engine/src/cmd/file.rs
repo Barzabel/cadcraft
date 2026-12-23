@@ -1451,6 +1451,8 @@ fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String,
 /// Attributes whose lock-position flag a DXF before 2007 cannot hold (#4584): the references'
 /// ATTRIBs and the definitions' ATTDEFs the save writes — xref blocks stay in their own file.
 fn lock_position_attribs(d: &Drawing) -> usize {
+    let omitted: std::collections::HashSet<_> =
+        cadcraft_doc::foreign::dimension_pictures(d).filter_map(|(name, reused)| (!reused).then_some(name)).collect();
     let count = |e: &cadcraft_doc::Entity| match &e.kind {
         cadcraft_doc::EntityKind::Insert(i) => i.attribs.iter().filter(|a| a.modes.lock_position).count(),
         cadcraft_doc::EntityKind::AttDef(a) => usize::from(a.modes.lock_position),
@@ -1460,7 +1462,7 @@ fn lock_position_attribs(d: &Drawing) -> usize {
         + d.layouts.iter().map(|l| l.entities.iter().map(|e| count(e)).sum::<usize>()).sum::<usize>()
         + d.blocks
             .values()
-            .filter(|b| b.xref_path.is_none() && !b.name.contains('|'))
+            .filter(|b| b.xref_path.is_none() && !cadcraft_doc::foreign::xref_dependent(&b.name) && !omitted.contains(&b.name.to_ascii_uppercase()))
             .map(|b| b.entities.iter().map(|e| count(e)).sum::<usize>())
             .sum::<usize>()
 }

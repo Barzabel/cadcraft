@@ -24,34 +24,7 @@ pub(super) fn kept_named_dim_block<'a>(d: &'a Drawing, name: &str) -> Option<&'a
 
 pub(super) fn dim_block_plan(d: &Drawing) -> DimBlockPlan {
     let spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
-    // Block names other objects use: inserts and multileader contents anywhere, and dimensions
-    // inside block definitions (their blocks are written as read).
-    let mut used = std::collections::HashSet::new();
-    let note = |e: &Entity, dims: bool, used: &mut std::collections::HashSet<String>| match &e.kind {
-        EntityKind::Insert(i) => {
-            used.insert(i.block.to_ascii_uppercase());
-        }
-        EntityKind::MLeader(m) => used.extend(m.block.as_ref().map(|b| b.block.to_ascii_uppercase())),
-        EntityKind::Dimension(dm) if dims => used.extend(dm.block.as_ref().map(|n| n.to_ascii_uppercase())),
-        // A dimension kept as read (LARGE_RADIAL_DIMENSION, ARC_DIMENSION) is written with the
-        // block it names, which AutoCAD needs to read it (#1161).
-        EntityKind::Unknown(u) => used.extend(u.dimension_block().map(str::to_ascii_uppercase)),
-        _ => {}
-    };
-    for e in spaces.iter().flat_map(|s| s.iter()) {
-        note(e, false, &mut used);
-    }
-    for e in d.blocks.values().flat_map(|b| b.entities.iter()) {
-        note(e, true, &mut used);
-    }
-    // Blocks the dimensions of model and paper space still name, whatever their names.
-    let named: std::collections::HashSet<String> = spaces
-        .iter()
-        .flat_map(|s| s.iter())
-        .filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { dm.block.as_ref().map(|n| n.to_ascii_uppercase()) } else { None })
-        .collect();
-    let skip =
-        d.blocks.keys().map(|n| n.to_ascii_uppercase()).filter(|n| is_dim_block(n) || named.contains(n)).filter(|n| !used.contains(n)).collect();
+    let skip = cadcraft_doc::foreign::dimension_pictures(d).map(|(name, _)| name).collect();
     let mut plan = DimBlockPlan { reuse: HashMap::new(), skip };
     let mut claimed = std::collections::HashSet::new();
     for e in spaces.iter().flat_map(|s| s.iter()) {
