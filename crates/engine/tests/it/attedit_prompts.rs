@@ -35,6 +35,25 @@ fn type_lines(s: &mut Session, lines: &[&str]) {
 }
 
 #[test]
+fn dash_attedit_previews_page_large_drawings_even_with_an_oversized_limit() {
+    let mut s = with_block();
+    let h = handle(&insert(&mut s, 0.0, json!({"T": "part", "U": "part"})));
+    let kind = s.doc().unwrap().entity(h).unwrap().kind.clone();
+    for _ in 0..250 {
+        s.add_entity(kind.clone()).unwrap();
+    }
+    let first = s.execute("-attedit", &json!({"find": "part"})).unwrap();
+    assert_eq!(first["total"], 502);
+    let large = s.execute("-attedit", &json!({"find": "part", "limit": 10000})).unwrap();
+    let n = large["matches"].as_array().unwrap().len();
+    assert!(first["matches"].as_array().unwrap().len() < n && n < 502);
+    assert_eq!(large["returned"], n);
+    let rest = s.execute("-attedit", &json!({"find": "part", "offset": n})).unwrap();
+    assert_eq!(rest["total"], first["total"]);
+    assert_eq!(n + rest["matches"].as_array().unwrap().len(), 502);
+}
+
+#[test]
 fn attedit_asks_for_a_block_then_each_value() {
     let mut s = with_block();
     let h = handle(&insert(&mut s, 100.0, json!({})));
@@ -91,6 +110,16 @@ fn dash_attedit_without_replace_lists_the_matches_and_changes_nothing() {
     assert!(m.iter().any(|x| x["handle"] == json!(a.hex()) && x["block"] == "B" && x["tag"] == "T" && x["value"] == "AB-1 TEST"), "{r}");
     assert!(m.iter().any(|x| x["handle"] == json!(b.hex()) && x["tag"] == "T"), "{r}");
     assert!(r.get("changed").is_none(), "{r}");
+    // Page the matching attributes, counting all matches before limiting the reply.
+    let page = s.execute("-attedit", &json!({"find": "AB-", "offset": 1, "limit": 1})).unwrap();
+    assert_eq!(page["total"], r["total"]);
+    assert_eq!(page["matches"], json!([m[1]]));
+    let count = s.execute("-attedit", &json!({"find": "AB-", "limit": 0})).unwrap();
+    assert_eq!(count["total"], r["total"]);
+    assert_eq!(count["matches"], json!([]));
+    assert!(s.execute("-attedit", &json!({"find": "AB-", "offset": -1})).is_err());
+    // A page size must not make a global replacement look like a single-row edit.
+    assert!(s.execute("-attedit", &json!({"find": "AB-", "limit": 1, "replace": ""})).is_err());
     assert_eq!(value(&s, a, "T"), "AB-1 TEST", "nothing changed");
     assert_eq!(value(&s, a, "U"), "AB-9");
     // An explicit empty replacement deletes the match.

@@ -28,7 +28,7 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace? (without it, lists the matches and changes nothing, as FIND; replace:\"\" deletes the match), block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside} with replace; {matches: [{handle, block, tag, value}], total, locked, outside} without")
+        .params("{find, replace? (omit to preview, replace:\"\" deletes the match), block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space), offset?, limit? (preview only, default 200, maximum 500)}. Skips references on locked layers (`locked`) and outside the REFEDIT working set (`outside`). With replace → {changed, locked, outside}. Preview → {matches: [{handle, block, tag, value}], total (all matching attributes), offset, returned, locked, outside}")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
@@ -321,9 +321,21 @@ impl LeftOut {
 /// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
 /// shows them).
 fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
+    let mut out = Vec::new();
+    let left = visit_matching(s, hs, specs, invisible, |h, k, _, _| out.push((h, k)))?;
+    Ok((out, left))
+}
+
+/// Edits need the complete list of positions. A preview only needs to copy the requested page.
+fn visit_matching(
+    s: &Session,
+    hs: &[Handle],
+    specs: &Specs,
+    invisible: bool,
+    mut visit: impl FnMut(Handle, usize, &str, &Attrib),
+) -> Result<LeftOut> {
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
-    let mut out = Vec::new();
     let mut left = LeftOut::default();
     let mut seen = std::collections::HashSet::new();
     for h in hs.iter().filter(|h| seen.insert(**h)) {
@@ -337,10 +349,10 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
         match barred(d, *h) {
             Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
             Some(Barred::Locked) => left.locked += usize::from(found.count() > 0),
-            None => out.extend(found.map(|(k, _)| (*h, k))),
+            None => found.for_each(|(k, a)| visit(*h, k, &ins.block, a)),
         }
     }
-    Ok((out, left))
+    Ok(left)
 }
 
 /// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
@@ -540,26 +552,36 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
-    let (items, left) = matching(s, &hs, &specs, true)?;
-    let find = find.to_string();
-    match with {
-        Some(with) => Ok(json!({ "changed": replace_all(s, &items, &find, with)?, "locked": left.locked, "outside": left.outside })),
-        // Without `replace`, list the matches and change nothing, as FIND does (#4577): the
-        // empty string used to delete every match silently. Deleting takes replace:"" now.
-        None => {
-            let d = s.doc()?;
-            let matches: Vec<Value> = items
-                .iter()
-                .filter_map(|(h, k)| {
-                    let EntityKind::Insert(ins) = &d.entity(*h)?.kind else { return None };
-                    let a = ins.attribs.get(*k)?;
-                    a.text.value.contains(&find).then(|| json!({ "handle": h.hex(), "block": ins.block, "tag": a.tag, "value": a.text.value }))
-                })
-                .collect();
-            let total = matches.len();
-            Ok(json!({ "matches": matches, "total": total, "locked": left.locked, "outside": left.outside }))
+    let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    if let Some(with) = with {
+        if given("limit").is_some() || given("offset").is_some() {
+            return Err(bad("-attedit", "`limit` and `offset` apply only to previews. Omit `replace` to preview."));
         }
+        let (items, left) = matching(s, &hs, &specs, true)?;
+        return Ok(json!({ "changed": replace_all(s, &items, find, with)?, "locked": left.locked, "outside": left.outside }));
     }
+
+    // Without `replace`, preview only. Count past the end of the page without allocating rows.
+    let count = |k: &str, default: usize| {
+        given(k).map_or(Ok(default), |v| {
+            v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("-attedit", format!("`{k}` must be a non-negative integer")))
+        })
+    };
+    let offset = count("offset", 0)?;
+    let limit = count("limit", 200)?.min(500);
+    let mut total = 0usize;
+    let mut matches = Vec::new();
+    let left = visit_matching(s, &hs, &specs, true, |h, _, block, a| {
+        if a.text.value.contains(find) {
+            if total >= offset && matches.len() < limit {
+                matches.push(json!({ "handle": h.hex(), "block": block, "tag": a.tag, "value": a.text.value }));
+            }
+            total += 1;
+        }
+    })?;
+    let mut result = json!({ "total": total, "offset": offset, "returned": matches.len(), "locked": left.locked, "outside": left.outside });
+    result["matches"] = Value::Array(matches);
+    Ok(result)
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------
