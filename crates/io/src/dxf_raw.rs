@@ -2093,7 +2093,7 @@ fn entity_extra<'a>(f: &'a Foreign, xd: &XdataOf, h: Handle) -> Option<Cow<'a, F
 }
 
 /// Every Unknown entity's handle (upper case).
-fn unknown_handles(d: &Drawing) -> HashSet<String> {
+pub(crate) fn unknown_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle.hex()).collect()
 }
 
@@ -2363,12 +2363,22 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             let (Some(zero), Some(ub)) = (t.first(), t.get(1..)) else { continue };
             let ur = Rec { sec: sec.clone(), kind: zero.str(), start: 0, end: 0 };
             let x = head(ub).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
-            // Reactors the writer planned for this source (a DIMASSOC, an associative hatch).
+            // Reactors the writer planned for this source (a DIMASSOC, an associative hatch or a GROUP).
             let extra = head(ub).handle.and_then(|h| handle(&h)).and_then(|h| reactors.get(&h)).map_or(&[][..], Vec::as_slice);
             out.push(zero.clone());
             record(&map, &ur, ub, x.as_deref(), Some(extra), false, &mut out);
         }
         out.extend(tags.get(r.start).cloned());
+        // A raw member's place in the GROUP is known before we know whether the file can
+        // hold it. Keep only links to the entities actually placed (including class checks
+        // for proxies and version checks for solids). Leave other 340 pointers alone.
+        let members;
+        let b = if !unknown.is_empty() && r.sec == "OBJECTS" && r.kind == "GROUP" {
+            members = b.iter().filter(|t| t.code != 340 || map.entities.contains(&t.str())).cloned().collect::<Vec<_>>();
+            members.as_slice()
+        } else {
+            b
+        };
         // The rename resolution applies only to BLOCK records (whose extras are
         // keyed by block name): entity records inside a renamed-away layout
         // block keep their own handle-keyed extras.

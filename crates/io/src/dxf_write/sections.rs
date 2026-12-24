@@ -942,7 +942,15 @@ fn write_annotation_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
 fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     // Groups (members that still exist) and multileader styles.
     let group_owner = plan.group_dict.clone();
-    let written: std::collections::HashSet<String> = w.t.iter().filter(|t| t.code == 5).map(Tag::str).collect();
+    // Raw entities are placed later. Reserve their places in the group's original order.
+    // finish removes any that cannot be written to the target version.
+    let written = if plan.cx.group_handles.is_empty() {
+        HashSet::new()
+    } else {
+        let mut handles = crate::dxf_raw::unknown_handles(plan.d);
+        handles.extend(w.t.iter().filter(|t| t.code == 5).map(Tag::str));
+        handles
+    };
     let groups: Vec<(&Group, String)> =
         plan.d.groups.iter().filter(|g| !g.name.is_empty()).zip(plan.cx.group_handles.iter()).map(|(g, h)| (g, h.clone())).collect();
     let mleader_dict = w.h();
@@ -1273,6 +1281,27 @@ fn table_block_definitions(
     table_defs
 }
 
+/// Allocate each GROUP handle before writing its members (#4578). Both common_x and
+/// dxf_raw::finish use the planned persistent reactors for the back-pointers.
+fn plan_group_reactors(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut Ctx) {
+    if d.groups.is_empty() {
+        return;
+    }
+    let present: HashSet<Handle> = every.iter().map(|e| e.handle).collect();
+    for group in d.groups.iter().filter(|g| !g.name.is_empty()) {
+        let handle = w.h();
+        for member in group.members.iter().filter(|m| present.contains(m)) {
+            let reactors = w.reactors.entry(*member).or_default();
+            // All members of this group are visited together. A duplicate already has
+            // the group's handle last, even if it belongs to many earlier groups.
+            if reactors.last() != Some(&handle) {
+                reactors.push(handle.clone());
+            }
+        }
+        cx.group_handles.push(handle);
+    }
+}
+
 fn plan_dimension_associations(d: &Drawing, all_spaces: &[&EntityStore], w: &mut W, cx: &mut Ctx) {
     for st in all_spaces {
         for e in st.iter() {
@@ -1463,29 +1492,7 @@ pub(super) fn tags_kept_for(
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
-    // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
-    // The handles are allocated here, before the entities are written, so common_x can give
-    // each member its back-pointer; write_objects reuses them. Entities kept as raw records
-    // (Unknown) are placed by dxf_raw::finish after the GROUP's 340 list is built, so they get
-    // no back-pointer either: both sides agree. Members deduplicate per group, not by scanning
-    // the reactors earlier groups added.
-    let present: std::collections::HashSet<Handle> =
-        every.iter().filter(|e| !matches!(e.kind, cadcraft_doc::EntityKind::Unknown(_))).map(|e| e.handle).collect();
-    cx.group_handles = d
-        .groups
-        .iter()
-        .filter(|g| !g.name.is_empty())
-        .map(|g| {
-            let gh = w.h();
-            let mut seen = std::collections::HashSet::new();
-            for m in g.members.iter().filter(|m| present.contains(m)) {
-                if seen.insert(*m) {
-                    w.reactors.entry(*m).or_default().push(gh.clone());
-                }
-            }
-            gh
-        })
-        .collect();
+    plan_group_reactors(d, &every, &mut w, &mut cx);
     let default_table_style = [TableStyle::default()];
     let table_styles: &[TableStyle] = if d.table_styles.is_empty() { &default_table_style } else { &d.table_styles };
     cx.table_styles = table_styles.iter().map(|s| (s.name.clone(), w.h())).collect();

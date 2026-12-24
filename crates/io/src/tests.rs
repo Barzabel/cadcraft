@@ -346,6 +346,29 @@ fn group_members_name_their_group_as_a_reactor() {
 }
 
 #[test]
+fn group_members_kept_as_raw_records_have_both_links_only_when_written() {
+    let mut d = Drawing::new_metric();
+    let raw = |kind: &str| EntityKind::Unknown(Unknown { dxf_type: kind.into(), tags: Vec::new(), graphics: Vec::new() });
+    let kept = d.add(&Space::Model, Common::default(), raw("WIDGET")).unwrap();
+    let line = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+    // A proxy without a class cannot be placed in the output.
+    let omitted = d.add(&Space::Model, Common::default(), raw("ACAD_PROXY_ENTITY")).unwrap();
+    d.groups.push(Group { name: "Mixed".into(), description: String::new(), selectable: true, members: vec![kept, omitted, line] });
+    for _ in 0..2 {
+        let text = write_dxf(&d);
+        let pairs = dxf_pairs(&text);
+        let g = dxf_records(&pairs, "GROUP")[0];
+        let gh = group(g, "5").unwrap();
+        let members: Vec<_> = g.iter().filter(|(c, _)| c == "340").map(|(_, v)| v.clone()).collect();
+        assert_eq!(members, [kept.hex(), line.hex()]);
+        assert_eq!(dxf_records(&pairs, "WIDGET")[0].iter().filter(|(c, v)| c == "330" && v == gh).count(), 1);
+        assert!(dxf_records(&pairs, "ACAD_PROXY_ENTITY").is_empty());
+        d = read_dxf(text.as_bytes()).unwrap();
+        assert_eq!(d.groups[0].members, [kept, line]);
+    }
+}
+
+#[test]
 fn entity_transparency_roundtrips_as_group_440() {
     // Issue #132: ByLayer writes nothing, ByBlock 0x01000000, a percentage its alpha | 0x02000000.
     let ts = [Transparency::ByLayer, Transparency::ByBlock, Transparency::Percent(0), Transparency::Percent(40), Transparency::Percent(90)];
